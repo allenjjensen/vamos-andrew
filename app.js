@@ -201,6 +201,7 @@
       <div class="tools">
         <button class="tool rules-btn"><span>📖</span><b>Rules</b><small>Look anything up</small></button>
         <button class="tool gym-btn"><span>🏋️</span><b>Practice gym</b><small>Verbs, numbers, time, colors & more</small></button>
+        ${window.DAILY_WORDS ? dailyHomeCard() : ''}
         ${window.TUTOR && TUTOR.available() ?'<button class="tool wide talk-btn"><span>🗣️</span><span class="tool-text"><b>Talk with Profe <span class="new-tag">NEW</span></b><small>Talk out loud with a Spanish tutor. Profe talks back, fixes your mistakes and goes over what you\'ve learned.</small></span></button>' : ''}
         ${window.SCENES ? '<button class="tool wide scenes-btn"><span>🎭</span><span class="tool-text"><b>Job talk <span class="new-tag">NEW</span></b><small>Practice real job conversations out loud. The customer talks, you answer in Spanish.</small></span></button>' : ''}
         ${BOOKS_ON ? '<button class="tool wide books-btn"><span>📚</span><span class="tool-text"><b>Books <span class="new-tag">TESTING</span></b><small>Hear an audiobook in English, then in Spanish. Brand new: tell your brother what works and what needs fixing!</small></span></button>' : ''}
@@ -219,6 +220,8 @@
     app.querySelector('.rules-btn').addEventListener('click', openRules);
     app.querySelector('.gym-btn').addEventListener('click', showGymSetup);
     if (BOOKS_ON) app.querySelector('.books-btn').addEventListener('click', () => BOOKS.open({ app, top: gymTop, openRules, showHome }));
+    const dailyBtn = app.querySelector('.daily-btn');
+    if (dailyBtn) dailyBtn.addEventListener('click', showDaily);
     const scenesBtn = app.querySelector('.scenes-btn');
     if (scenesBtn) scenesBtn.addEventListener('click', () => SCENES.open({ app, top: gymTop, openRules, showHome }));
     const talkBtn = app.querySelector('.talk-btn');
@@ -2029,6 +2032,7 @@
         <div class="big-emoji">🏋️</div>
         <h2 class="center">Practice gym</h2>
         <p class="center">Practice as long as you want. Pick what to train.</p>
+        ${window.DAILY_WORDS ? dailyHomeCard() : ''}
         ${loadSave().gymBest ? `<p class="center small">🏆 Your best: <b>${loadSave().gymBest} right in a row</b></p>` : ''}
         ${sections.map(sec => `<p class="kicker center chip-head">${sec}</p>
           <div class="chips">${shown.filter(d => d.section === sec).map(d =>
@@ -2045,6 +2049,8 @@
       </div>
       <div class="foot"><button class="btn">Start</button></div>`;
     wireTop();
+    const dailyGym = app.querySelector('.daily-btn');
+    if (dailyGym) dailyGym.addEventListener('click', showDaily);
     app.querySelectorAll('.race-btn').forEach(b => b.addEventListener('click', () => startRace(RACES.find(r => r.id === b.dataset.r))));
     const chips = [...app.querySelectorAll('.chip')];
     const start = app.querySelector('.foot .btn');
@@ -2248,6 +2254,191 @@
     wireTop();
     app.querySelector('.more-btn').addEventListener('click', gymQuestion);
     app.querySelector('.done-btn').addEventListener('click', showHome);
+  }
+
+  // ---------- today's 10 words ----------
+  // Every day: 10 words. Yesterday's misses (and any he didn't get to) come first, new words
+  // fill the rest. Learn them on cards, then a quiz. A word missed today is part of tomorrow's 10.
+  const DAILY_N = 10;
+  const dailyWord = es => (window.DAILY_WORDS || []).find(w => w.es === es);
+  function dailyToday() {
+    const list = window.DAILY_WORDS || [];
+    const save = loadSave(), today = dayKey();
+    let d = save.daily;
+    if (!d || d.day !== today) {
+      const old = d || { next: 0, learned: [] };
+      const carry = (old.set || []).filter(es => !(old.got || []).includes(es) && dailyWord(es));
+      const set = carry.slice(0, DAILY_N);
+      let next = old.next || 0;
+      while (set.length < DAILY_N && next < list.length) { if (!set.includes(list[next].es)) set.push(list[next].es); next++; }
+      // past the end of the list: go over words he already knows
+      shuffle(list.map(w => w.es).filter(es => !set.includes(es))).slice(0, DAILY_N - set.length).forEach(es => set.push(es));
+      d = { day: today, set, carried: carry.filter(es => set.includes(es)), next, got: [], missed: [], done: false, learned: old.learned || [] };
+      save.daily = d;
+      writeSave(save);
+    }
+    return d;
+  }
+  function dailySave(fn) {
+    const save = loadSave();
+    fn(save.daily);
+    writeSave(save);
+    return save.daily;
+  }
+  // The whole word: every meaning with its sentence, and the trick.
+  function dailyCardHTML(w) {
+    return `<div class="dw-word"><h2>${w.es}</h2>${spk(w.es)}</div>
+      ${w.m.length > 1 ? `<p class="kicker center">${w.m.length} meanings</p>` : ''}
+      <div class="dw-means">${w.m.map(([en, ex, exEn], k) => `
+        <div class="dw-mean"><b>${w.m.length > 1 ? `${k + 1}. ` : ''}${en}</b>
+          <div class="row"><div class="row-text"><span class="tt-es">${ex}</span><small>${exEn}</small></div>${spk(ex)}</div></div>`).join('')}</div>
+      <div class="trick">💡 ${w.trick}</div>`;
+  }
+
+  function dailyHomeCard() {
+    const d = dailyToday(), fresh = d.set.length - d.carried.length;
+    const sub = d.done ? '✅ Done for today. Come back tomorrow for the next 10.'
+      : d.carried.length ? `${d.carried.length} from yesterday + ${fresh} new. Learn them, then a quick quiz.`
+        : '10 new words with every meaning, an example and a trick to remember each one.';
+    return `<button class="tool wide daily-btn${d.done ? ' done' : ''}"><span>📅</span><span class="tool-text"><b>Today's 10 words${d.done ? '' : ' <span class="new-tag">NEW</span>'}</b><small>${sub}</small></span></button>`;
+  }
+  function showDaily() {
+    if ('speechSynthesis' in window) speechSynthesis.cancel();
+    const d = dailyToday(), total = (window.DAILY_WORDS || []).length;
+    const words = d.set.map(dailyWord).filter(Boolean);
+    app.innerHTML = `${gymTop("Today's 10 words")}
+      <div class="stage">
+        <div class="big-emoji">${d.done ? '✅' : '📅'}</div>
+        <h2 class="center">${d.done ? 'Done for today!' : "Today's 10 words"}</h2>
+        <p class="center">${d.done
+          ? `You got <b>${d.got.length} of ${words.length}</b> right the first time. ${d.missed.length ? 'The ones you missed come back tomorrow.' : 'Tomorrow: 10 new words.'}`
+          : 'Learn them on cards, then a quick quiz. Miss one and it comes back tomorrow, with a trick to remember it.'}</p>
+        <div class="dw-list">${words.map(w => `<div class="dw-chip${d.got.includes(w.es) ? ' got' : d.missed.includes(w.es) ? ' miss' : ''}">
+          ${d.carried.includes(w.es) && !d.done ? '🔁 ' : ''}<b>${w.es}</b><small>${w.m[0][0]}</small></div>`).join('')}</div>
+        ${d.carried.length && !d.done ? `<p class="center small">🔁 = from yesterday</p>` : ''}
+        <p class="center small">📚 Words you know: <b>${d.learned.length}</b>${total ? ` of ${total}` : ''}</p>
+      </div>
+      <div class="foot">${d.done
+        ? '<div class="sheet-row"><button class="btn ghost dw-cards">Look at the cards</button><button class="btn dw-quiz">Quiz me again</button></div>'
+        : '<button class="btn dw-learn">Learn them</button><button class="btn ghost dw-quiz">Skip to the quiz</button>'}</div>`;
+    wireTop();
+    const learn = app.querySelector('.dw-learn') || app.querySelector('.dw-cards');
+    learn.addEventListener('click', () => dailyCard(0));
+    app.querySelector('.dw-quiz').addEventListener('click', startDailyQuiz);
+  }
+
+  function dailyCard(k) {
+    const d = dailyToday(), words = d.set.map(dailyWord).filter(Boolean), w = words[k];
+    app.innerHTML = `${gymTop("Today's 10 words")}
+      <div class="stage">
+        <p class="kicker">Word ${k + 1} of ${words.length}${d.carried.includes(w.es) ? ' · 🔁 from yesterday' : ''}</p>
+        ${dailyCardHTML(w)}
+      </div>
+      <div class="foot"><div class="sheet-row">
+        ${k ? '<button class="btn ghost dw-prev">Back</button>' : ''}
+        <button class="btn dw-next">${k < words.length - 1 ? 'Next word' : d.done ? 'Done' : 'Start the quiz'}</button></div></div>`;
+    wireTop(showDaily);
+    setTimeout(() => say(w.es), 250);
+    if (k) app.querySelector('.dw-prev').addEventListener('click', () => dailyCard(k - 1));
+    app.querySelector('.dw-next').addEventListener('click', () => (k < words.length - 1 ? dailyCard(k + 1) : d.done ? showDaily() : startDailyQuiz()));
+  }
+
+  // One question per word, in a mixed order. A miss shows the whole card and asks it again at the end.
+  let dq = null;
+  function startDailyQuiz() {
+    const d = dailyToday();
+    dq = { queue: shuffle(d.set.filter(dailyWord)), again: [], misses: {}, right: 0, replay: d.done };
+    dailyQuestion();
+  }
+  function dailyMake(w) {
+    const all = window.DAILY_WORDS;
+    const others = shuffle(all.filter(x => x.es !== w.es && x.m[0][0] !== w.m[0][0]));
+    const types = ['es-en', 'en-es', 'listen'];
+    if (w.m.length > 1) types.push('meaning', 'meaning');
+    const type = pick(types);
+    if (type === 'meaning') {
+      const k = Math.floor(Math.random() * w.m.length), [en, ex, exEn] = w.m[k];
+      const opts = w.m.map(x => x[0]);
+      if (opts.length < 3) opts.push(others[0].m[0][0]);
+      return { kicker: 'Which meaning?', prompt: ex, hint: `What does <b>${w.es.replace(/^(el|la|los|las) /, '')}</b> mean here?`, answer: en, options: shuffle(opts), say: ex, after: exEn };
+    }
+    if (type === 'en-es') {
+      return { kicker: 'Say it in Spanish', prompt: w.m[0][0], promptLang: 'en', hint: 'Pick the Spanish.', answer: w.es, options: shuffle([w.es, ...others.slice(0, 3).map(x => x.es)]), say: w.es };
+    }
+    const opts = shuffle([w.m[0][0], ...others.slice(0, 3).map(x => x.m[0][0])]);
+    if (type === 'listen') return { kicker: 'Listen', listen: w.es, hint: 'What does it mean?', answer: w.m[0][0], options: opts, say: w.es };
+    return { kicker: 'What does it mean?', prompt: w.es, hint: 'Pick the English.', answer: w.m[0][0], options: opts, say: w.es };
+  }
+  function dailyQuestion() {
+    const first = dq.queue.length > 0;
+    const es = first ? dq.queue.shift() : dq.again.shift();
+    if (!es) return dailyEnd();
+    const w = dailyWord(es), q = dailyMake(w);
+    const left = dq.queue.length + dq.again.length + 1;
+    app.innerHTML = `${gymTop("Today's 10 words")}
+      <div class="gym-stats"><span><b>${dq.right}</b><small>right</small></span><span><b>${left}</b><small>to go</small></span></div>
+      <div class="stage">
+        <p class="kicker">${first ? '' : '🔁 One more try · '}${q.kicker}</p>
+        ${q.listen
+          ? `<div class="listen"><button class="spk big" data-say="${attr(q.listen)}" aria-label="Play">🔊</button>${spk(q.listen, true)}</div>`
+          : `<h2 class="prompt">${q.prompt}</h2>`}
+        <p class="hint">${q.hint}</p>
+        <div class="options${q.options.some(o => o.length > 18) ? '' : ' grid2'}">${q.options.map((o, k) => `<button class="opt" data-k="${k}">${o}</button>`).join('')}</div>
+      </div>
+      <div class="foot"></div>`;
+    wireTop(showDaily);
+    if (q.listen) setTimeout(() => say(q.listen), 250);
+    else if (q.promptLang !== 'en') setTimeout(() => say(q.prompt), 250);
+    const stage = app.querySelector('.stage'), foot = app.querySelector('.foot');
+    stage.querySelectorAll('.opt').forEach(b => b.addEventListener('click', () => {
+      const ok = q.options[+b.dataset.k] === q.answer;
+      stage.querySelectorAll('.opt').forEach(x => {
+        x.disabled = true;
+        if (q.options[+x.dataset.k] === q.answer) x.classList.add('right');
+        else if (x !== b) x.classList.add('dim');
+      });
+      if (!ok) b.classList.add('wrong');
+      if (ok) dq.right++;
+      if (first && !dq.replay) {
+        dailySave(d => {
+          if (d.got.includes(es) || d.missed.includes(es)) return; // his first answer today is the one that counts
+          if (ok) { d.got.push(es); if (!d.learned.includes(es)) d.learned.push(es); } else d.missed.push(es);
+        });
+      }
+      // a miss comes back at the end, up to twice today (and tomorrow, if it was the first try)
+      if (!ok && (dq.misses[es] = (dq.misses[es] || 0) + 1) <= 2) dq.again.push(es);
+      ok ? sfx.good() : sfx.bad();
+      foot.innerHTML = `<div class="sheet ${ok ? 'good' : 'bad'}">
+        <h3>${ok ? pick(PRAISE) : `Not quite. It's <span class="tt-es">${q.answer}</span>`}</h3>
+        ${ok ? `<p><b>${w.es}</b> = ${w.m.map(x => x[0]).join(' · ')}${q.after ? `<br><small>${q.after}</small>` : ''}</p>`
+          : `<div class="dw-sheet-card">${dailyCardHTML(w)}</div>${first && !dq.replay ? "<p class='review-note'>🔁 It'll come back at the end, and again tomorrow.</p>" : ''}`}
+        <div class="sheet-row"><button class="btn">Next</button></div></div>`;
+      foot.querySelector('.btn').addEventListener('click', dailyQuestion);
+      setTimeout(() => say(q.say), ok ? 300 : 500);
+    }));
+  }
+  function dailyEnd() {
+    let d = dailyToday();
+    const firstTime = !d.done;
+    if (firstTime) { d = dailySave(x => { x.done = true; }); bumpStreak(); }
+    sfx.done();
+    const all = d.got.length === d.set.length;
+    const missed = d.missed.map(dailyWord).filter(Boolean);
+    app.innerHTML = `${gymTop("Today's 10 words")}
+      <div class="stage">
+        <div class="big-emoji">${all ? '🏆' : '🎉'}</div>
+        <h2 class="center">${all ? '¡Perfecto!' : '¡Bien hecho!'}</h2>
+        <p class="center">${firstTime ? `<b>${d.got.length} of ${d.set.length}</b> right the first time.` : 'Practice done. Tomorrow brings the next 10.'}</p>
+        ${missed.length ? `<p class="kicker">Coming back tomorrow</p>
+          <div class="miss-list">${missed.map(w => `<div class="miss-row"><span><b>${w.es}</b><small>${w.m.map(x => x[0]).join(' · ')}</small></span>${spk(w.es)}</div>`).join('')}</div>`
+          : '<p class="center">No misses. Tomorrow: 10 new words.</p>'}
+        <p class="center small">📚 Words you know: <b>${d.learned.length}</b></p>
+        ${firstTime ? `<p class="center small">🔥 Today counts for your streak.</p>` : ''}
+      </div>
+      <div class="foot"><div class="sheet-row"><button class="btn ghost dw-home">Home</button><button class="btn dw-gym">Practice gym</button></div></div>`;
+    wireTop();
+    app.querySelector('.dw-home').addEventListener('click', showHome);
+    app.querySelector('.dw-gym').addEventListener('click', showGymSetup);
   }
 
   // ---------- lesson complete ----------
