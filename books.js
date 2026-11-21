@@ -703,38 +703,75 @@
     return fromD ? { d: t, f: at } : { d: at, f: t };
   }
 
-  // One player for both books: it swaps files when the language changes. (With a player per
-  // language, Andrew's phone refused to restart the first one once the second had played.)
-  const player = document.createElement('audio');
-  player.preload = 'auto';
-  const els = { en: player, es: player };
+  // Two players that keep running the whole time the book plays: the one he hears, and a silent
+  // one already waiting on what comes next. A switch only changes which one he hears, so the
+  // phone never sees the audio stop. (Stopping one file and starting another is what the phone
+  // kept blocking with the screen off, with one player or two.)
+  const QUIET = 0.0625; // the slowest speed a browser allows: the waiting player barely moves
+  const HUSH = 0.0001;  // far too soft to hear, but the phone still counts it as playing
+  const decks = [0, 1].map(() => { const a = document.createElement('audio'); a.preload = 'auto'; return a; });
+  let live = decks[0]; // the one he hears
   let P = null; // the player while it's open
+  let tokens = 0;
 
-  function stopPlayer() {
+  function quiet(el) {
+    el.volume = HUSH;
+    try { el.defaultPlaybackRate = el.playbackRate = QUIET; } catch (e) { /* this phone can't go that slow */ }
+  }
+  // Puts a player on a file and second, running silently.
+  function park(el, url, local) {
+    quiet(el);
+    const go = () => { if (el.src === url) { el.currentTime = Math.max(0, local); quiet(el); } };
+    if (el.src !== url) { el.addEventListener('loadedmetadata', go, { once: true }); el.src = url; }
+    else if (el.readyState >= 1) go();
+    if (el.paused) el.play().catch(() => {});
+  }
+  // Where the audio goes after this segment, so the waiting player can be there already.
+  function parkNext(el, lang, to, partEnd) {
+    let next = null;
+    if (to > partEnd + 0.05) next = { lang, t: partEnd };
+    else if (P.seq[P.step + 1]) next = { lang: P.seq[P.step + 1].lang, t: P.seq[P.step + 1].range[0] };
+    else if (!P.chunk.last) {
+      const s = seqFor(nextChunk(P.al, P.chunk.d1, P.chunk.f1, settings().size))[0];
+      next = { lang: s.lang, t: s.range[0] };
+    }
+    if (!next) return;
+    const { part, local } = locate(pair[next.lang], next.t), url = urlOf(part);
+    if (url !== el.src) park(decks.find(d => d !== el), url, local); // the same file just carries on
+  }
+
+  // soft: the players keep running silently (something plays next); otherwise they really pause.
+  function stopPlayer(soft) {
     if (!P) return;
-    P.token++;
+    P.token = ++tokens;
     clearTimeout(P.timer);
-    player.pause();
+    P.tick = P.onPause = null;
+    decks.forEach(d => { if (soft) quiet(d); else d.pause(); });
     P.playing = false;
     showSession();
   }
 
   // Plays book time [from, to) in one language, crossing into the next file if the book has several.
   function playSegment(lang, from, to, token, done) {
-    const el = els[lang], book = pair[lang];
+    const book = pair[lang];
     const { part, local } = locate(book, from);
     const partEnd = part.offset + part.duration;
     const end = Math.min(to, partEnd) - part.offset;
     const url = urlOf(part);
     const rate = rateOf(lang);
-    const auto = P.auto; // it started by itself at a switch, not from a tap
-    P.auto = false;
-    // The watch checks twice a second. A pause the app didn't make (a call, unplugging) is a
-    // real pause, so the player stops there, unless it comes right after a switch: then it's
-    // the phone, so ask again. His own buttons never get here (they come through togglePlay).
-    // A stall gets a nudge.
-    let lastT = -1, still = 0, kicks = 0, ready = false, over = false, tries = 0, began = 0;
-    const live = () => P && token === P.token && !over;
+    // The one he hears goes on if it's already right there; else the waiting one takes over.
+    const waiting = decks.find(d => d !== live);
+    let el;
+    if (live.src === url && !live.paused && Math.abs(live.currentTime - local) < 0.5) el = live;
+    else if (waiting.src === url) el = waiting;
+    else if (live.src === url) el = live;
+    else el = waiting;
+    quiet(decks.find(d => d !== el));
+    live = el;
+    // A pause the app didn't make (a call, unplugging) is a real pause: it stops right there.
+    // His own buttons come through togglePlay instead. A stall gets a nudge.
+    let lastT = -1, still = 0, kicks = 0, ready = false, over = false;
+    const alive = () => P && token === P.token && !over;
     const giveUp = () => {
       bookLog('Gave up: the phone would not play');
       keepSpot();
@@ -743,6 +780,14 @@
       const msg = ctx && ctx.app.querySelector('.bk-status');
       if (msg) msg.textContent = 'The phone stopped the audio. Tap ▶ to keep going.';
     };
+    const outside = () => {
+      if (!alive()) return;
+      bookLog('Paused from outside the app');
+      P.resume = { step: P.step, t: part.offset + el.currentTime };
+      stopPlayer();
+      savePos();
+      drawNow();
+    };
     const finish = () => {
       over = true;
       clearTimeout(P.timer);
@@ -750,31 +795,14 @@
       if (to > partEnd + 0.05) {
         P.now = null;
         P.from = partEnd;
-        P.auto = true;
         playSegment(lang, partEnd, to, token, done);
       } else done();
     };
-    const askAgain = () => {
-      if (!auto || tries >= (document.hidden ? 10 : 4) || performance.now() - began > 8000) return false;
-      tries++;
-      bookLog(`The phone paused it after a switch. Asking again (${tries})`);
-      el.play().catch(() => {});
-      return true;
-    };
     const watch = () => {
-      if (!live()) return;
+      if (!alive()) return;
       const left = (end - el.currentTime) / (el.playbackRate || 1);
       if (left <= 0.03 || el.ended) return finish();
-      if (el.paused) {
-        if (askAgain()) { P.timer = setTimeout(watch, 600); return; }
-        if (tries) return giveUp();
-        bookLog('Paused from outside the app');
-        P.resume = { step: P.step, t: part.offset + el.currentTime };
-        stopPlayer();
-        savePos();
-        drawNow();
-        return;
-      }
+      if (el.paused) return outside();
       if (!el.seeking && Math.abs(el.currentTime - lastT) < 0.01) {
         if (++still >= 8) { // 4 seconds without moving: nudge it
           still = 0;
@@ -787,37 +815,45 @@
       P.timer = setTimeout(watch, left > 0.8 ? Math.min(500, (left - 0.4) * 1000) : 25);
     };
     const start = () => {
-      if (!live() || ready) return;
+      if (!alive() || ready) return;
       ready = true;
-      began = performance.now();
       el.defaultPlaybackRate = rate;
       el.playbackRate = rate;
-      if (Math.abs(el.currentTime - local) > 0.05) el.currentTime = Math.max(0, local);
       P.now = () => part.offset + el.currentTime; // where this language is right now, in book time
       P.from = null;
-      // The audio's own events keep coming with the screen off, when the watch's timers slow down.
+      // The audio's own events keep coming with the screen off, when timers slow down or stop.
       P.tick = () => {
-        if (live() && (el.ended || (end - el.currentTime) / (el.playbackRate || 1) <= (document.hidden ? 0.3 : 0.03))) finish();
+        if (alive() && (el.ended || (end - el.currentTime) / (el.playbackRate || 1) <= (document.hidden ? 0.3 : 0.03))) finish();
       };
-      P.onPause = () => { if (live() && el.paused) askAgain(); };
+      // (still paused when the event arrives: one from a stop the app already restarted doesn't count)
+      P.onPause = e => { if (alive() && e.target === el && el.paused && !el.ended && el.readyState > 0) outside(); };
+      // silent while it moves to the spot, so the old second doesn't blip
+      const loud = () => { if (alive()) el.volume = 1; };
+      if (Math.abs(el.currentTime - local) > 0.05) {
+        el.volume = HUSH;
+        el.currentTime = Math.max(0, local);
+        el.addEventListener('seeked', loud, { once: true });
+      } else loud();
+      parkNext(el, lang, to, partEnd);
       // if the phone says no, try a few more times before asking him to tap ▶
       const tryPlay = n => el.play().then(watch, () => {
-        if (!live()) return;
+        if (!alive()) return;
         bookLog(`The phone refused to play (${n + 1})`);
         if (n >= (document.hidden ? 12 : 4)) return giveUp();
-        setTimeout(() => { if (live()) tryPlay(n + 1); }, 300 * (n + 1));
+        setTimeout(() => { if (alive()) tryPlay(n + 1); }, 300 * (n + 1));
       });
-      tryPlay(0);
+      if (el.paused) tryPlay(0); else watch();
     };
     if (el.src === url && el.readyState >= 1) start();
     else {
+      // a file the waiting player didn't have ready: load it, already asking to play
+      if (document.hidden) bookLog(`Had to load the ${LANG[lang]} file`);
+      el.volume = HUSH;
       el.addEventListener('loadedmetadata', start, { once: true });
-      el.src = url;
-      // Asks to play in the same moment as the swap, not after the file loads: a phone can put
-      // a stopped app to sleep in between. start() moves to the right second before any sound.
+      if (el.src !== url) el.src = url;
       el.play().catch(() => {});
       // if the file never reports in, try loading it once more
-      setTimeout(() => { if (live() && !ready) { bookLog('The file was slow to load. Trying again'); el.load(); el.play().catch(() => {}); } }, 4000);
+      setTimeout(() => { if (alive() && !ready) { bookLog('The file was slow to load. Trying again'); el.load(); el.play().catch(() => {}); } }, 4000);
     }
     showSession();
   }
@@ -849,10 +885,16 @@
   function setSessionButtons() {
     if (!('mediaSession' in navigator)) return;
     const set = (action, fn) => { try { navigator.mediaSession.setActionHandler(action, fn); } catch (e) { /* not on this phone */ } };
-    set('play', () => { if (P && !P.playing) togglePlay(); });
-    set('pause', () => { if (P && P.playing) togglePlay(); });
-    set('stop', () => { if (P && P.playing) togglePlay(); });
-    set('nexttrack', () => { if (P) { stopPlayer(); advance(); } });
+    // These go by what the audio is really doing, so a button never gets ignored.
+    set('play', () => {
+      if (!P || (P.playing && !live.paused)) return;
+      keepSpot();
+      runChunk(P.step < P.seq.length ? P.step : 0, true);
+    });
+    const hold = () => { if (P && P.playing) togglePlay(); else decks.forEach(d => d.pause()); };
+    set('pause', hold);
+    set('stop', hold);
+    set('nexttrack', () => { if (P) advance(); });
     set('previoustrack', () => { if (P) backChunk(); });
     set('seekbackward', d => { if (P) seekBy(-(d.seekOffset || 30)); });
     set('seekforward', d => { if (P) seekBy(d.seekOffset || 30); });
@@ -893,24 +935,29 @@
   // Saves every few seconds of audio (these events keep coming with the screen off, when timers
   // slow down), when the phone pauses it, and when the app is hidden or closed.
   let lastSave = 0;
-  player.addEventListener('timeupdate', () => {
-    if (P && P.tick) P.tick();
-    if (P && P.playing && Date.now() - lastSave > 3000) { lastSave = Date.now(); savePos(); }
-  });
-  player.addEventListener('ended', () => { if (P && P.tick) P.tick(); });
-  player.addEventListener('pause', () => {
-    if (!P || !P.playing) return;
-    savePos();
-    if (P.onPause) P.onPause();
+  // Only the one he hears counts: the waiting one stopping or loading changes nothing.
+  decks.forEach(el => {
+    el.addEventListener('timeupdate', () => {
+      if (!P || el !== live) return;
+      if (P.tick) P.tick();
+      if (P.playing && Date.now() - lastSave > 3000) { lastSave = Date.now(); savePos(); }
+    });
+    el.addEventListener('ended', () => { if (P && el === live && P.tick) P.tick(); });
+    // the audio's own event, so a pause from outside is caught at once, even with the screen off
+    el.addEventListener('pause', e => { if (P && P.playing && el === live && P.onPause) P.onPause(e); });
   });
   setInterval(() => { if (P && P.playing) drawNow(); }, 1000); // keeps the time and bar moving
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) return savePos();
-    // Back in the app with the audio stuck between files: carry on from there.
-    if (P && P.playing && player.paused && P.step < P.seq.length && !P.gap) {
-      bookLog('Found it stuck on coming back. Carrying on');
+    // Back in the app and the audio isn't going: hold the spot it got to and wait for ▶,
+    // rather than jumping anywhere by itself.
+    if (P && P.playing && live.paused && !P.gap) {
+      bookLog('Found it stopped on coming back. Holding the spot');
       keepSpot();
-      runChunk(P.step, true);
+      stopPlayer();
+      drawNow();
+      const msg = ctx && ctx.app.querySelector('.bk-status');
+      if (msg) msg.textContent = 'It stopped here. Tap ▶ to keep going.';
     }
   });
   window.addEventListener('pagehide', () => savePos());
@@ -928,6 +975,7 @@
     try { al = await alignSection(i); } catch (e) { al = null; }
     if (id !== screenId) return;
     if (!al) {
+      decks.forEach(dk => dk.pause());
       render('Books', `<div class="big-emoji">😕</div><h2 class="center">Couldn't read this chapter</h2>
         <p class="center">Something in the audio file didn't decode. Try another chapter.</p>`, '<button class="btn">Back to the book</button>', showBook);
       ctx.app.querySelector('.foot .btn').addEventListener('click', showBook);
@@ -935,7 +983,7 @@
     }
     const startD = d != null && d > al.dS + 0.5 && d < al.dE - 0.5 ? d : al.dS;
     const startF = startD === al.dS ? al.fS : spot && spot.f != null ? spot.f : snapTo(al.b, mapThrough(al.points, startD), 1.5);
-    P = { i, al, token: 0, timer: 0, playing: false, step: 0, seq: [], n: 1, history: [], lastBack: 0, extra: -1 };
+    P = { i, al, token: ++tokens, timer: 0, playing: false, step: 0, seq: [], n: 1, history: [], lastBack: 0, extra: -1 };
     // back where he left off: the same chunk (even if the length setting changed since), the same language, the same second
     const saved = spot && spot.d1 > spot.d && spot.f1 > spot.f && spot.d1 <= al.dE + 1;
     P.chunk = saved ? { d0: spot.d, f0: spot.f, d1: spot.d1, f1: spot.f1, last: spot.last } : nextChunk(al, startD, startF, settings().size);
@@ -949,7 +997,7 @@
     }
     drawPlayer();
     if (i + 1 < pair.sections.length && !needsMatch(i + 1)) alignSection(i + 1).catch(() => {}); // get the next one ready
-    if (autoplay) { P.auto = autoplay === 'auto'; runChunk(P.step, true); } else savePos();
+    if (autoplay) runChunk(P.step, true); else savePos();
   }
 
   function seqFor(chunk) {
@@ -1024,7 +1072,7 @@
   }
   // Plays the current chunk from one of its steps. keepSeq keeps the order already set for this chunk.
   function runChunk(fromStep, keepSeq) {
-    stopPlayer();
+    stopPlayer(true); // the audio keeps running silently, so the phone never sees it stop
     const token = P.token;
     const msg = ctx && ctx.app.querySelector('.bk-status');
     if (msg && /stopped the audio/.test(msg.textContent)) msg.textContent = '';
@@ -1048,18 +1096,22 @@
       P.step++;
       P.now = null;
       P.from = null;
-      P.auto = true;
       // With the screen off the next language starts right away: timers slow down, and a
       // stopped app can get put to sleep. With it on, a short breath between languages.
-      if (document.hidden) { if (P.seq[P.step]) bookLog(`Switching to ${LANG[P.seq[P.step].lang]}`); return playStep(token); }
-      player.pause();
+      if (document.hidden) return playStep(token);
+      quiet(live);
       P.gap = true;
       P.timer = setTimeout(() => playStep(token), 450);
     });
   }
   function advance() {
     const c = P.chunk;
-    if (c.last) return openPlayer(P.i + 1, null, 'auto');
+    if (c.last) {
+      // into the next chapter: the audio keeps running silently if it can go straight on
+      const n = P.i + 1;
+      stopPlayer(n < pair.sections.length && !needsMatch(n));
+      return openPlayer(n, null, 'auto');
+    }
     P.history.push(c);
     P.n++;
     P.chunk = nextChunk(P.al, c.d1, c.f1, settings().size);
@@ -1139,7 +1191,7 @@
       msg.textContent = '';
       if (k === 'speed' || k === 'speedEn') {
         const cur = P.seq[P.step];
-        if (cur && cur.lang === (k === 'speed' ? 'es' : 'en')) player.playbackRate = player.defaultPlaybackRate = +sel.value;
+        if (P.playing && P.now && cur && cur.lang === (k === 'speed' ? 'es' : 'en')) live.playbackRate = live.defaultPlaybackRate = +sel.value;
       } else if (k === 'order' && (was === 'manual' || sel.value === 'manual')) {
         // into or out of manual: carry on from the spot playing now, in the language playing now
         const s = P.seq[P.step] || seqFor(P.chunk)[0];
@@ -1724,5 +1776,5 @@
     app.querySelector('.bk-tune-back').addEventListener('click', () => { stopClip(); o.onBack(); });
   }
 
-  window.BOOKS = { open, stop, readBook, decodeRange, pausesIn, alignRange, alignSection, mapThrough, get pair() { return pair; }, get player() { return P; }, els };
+  window.BOOKS = { open, stop, readBook, decodeRange, pausesIn, alignRange, alignSection, mapThrough, get pair() { return pair; }, get player() { return P; }, decks, get live() { return live; } };
 })();
