@@ -197,6 +197,7 @@
         ${(save.secrets || []).includes('chupacabra') ? '<p class="secret-badge">🐐 You met El Chupacabra</p>' : ''}
       </header>
       ${streakStrip(save)}
+      ${BOOKS_ON ? '<div class="tools"><button class="tool wide books-btn"><span>📚</span><span class="tool-text"><b>Books <span class="new-tag">TESTING</span></b><small>Hear an audiobook in English, then in Spanish. Brand new: tell your brother what works and what needs fixing!</small></span></button></div>' : ''}
       ${reviewCard(save)}
       <div class="tools">
         <button class="tool rules-btn"><span>📖</span><b>Rules</b><small>Look anything up</small></button>
@@ -204,7 +205,6 @@
         ${window.DAILY_WORDS ? dailyHomeCard() : ''}
         ${window.TUTOR && TUTOR.available() ?'<button class="tool wide talk-btn"><span>🗣️</span><span class="tool-text"><b>Talk with Profe <span class="new-tag">NEW</span></b><small>Talk out loud with a Spanish tutor. Profe talks back, fixes your mistakes and goes over what you\'ve learned.</small></span></button>' : ''}
         ${window.SCENES ? '<button class="tool wide scenes-btn"><span>🎭</span><span class="tool-text"><b>Job talk <span class="new-tag">NEW</span></b><small>Practice real job conversations out loud. The customer talks, you answer in Spanish.</small></span></button>' : ''}
-        ${BOOKS_ON ? '<button class="tool wide books-btn"><span>📚</span><span class="tool-text"><b>Books <span class="new-tag">TESTING</span></b><small>Hear an audiobook in English, then in Spanish. Brand new: tell your brother what works and what needs fixing!</small></span></button>' : ''}
       </div>
       <section class="lessons"></section>
       <div class="home-links">
@@ -1161,6 +1161,17 @@
     }
     return null;
   }
+  // Any verb in any tense, even one that tense's drill doesn't list: a verb that's regular now
+  // takes the tense's regular endings (skipping finished-past forms that change spelling).
+  function formAny(t, inf, p) {
+    const f = formIn(t, inf, p);
+    if (f) return f;
+    if (!PRESENT.groups.some(g => g.verbs.some(x => x[0] === inf && !x[2]))) return null;
+    const reg = t.groups.find(g => g.goingTo || g.addToInfinitive || g.endings || g.endingsBy);
+    if (!reg) return null;
+    if (t.id === 'preterite' && ((p === 0 && /(car|gar|zar)$/.test(inf)) || /[aeiou](er|ir)$/.test(inf))) return null;
+    return formsOf(reg, [inf])[p];
+  }
 
   // English for a verb form ("we spoke", "she is going to eat"), for the meaning questions. null when there's no simple way to say it.
   const EN_PAST = {
@@ -1216,7 +1227,7 @@
     const esFor = {};
     forms.forEach((f, i) => { const e = verbEn(v, g.tense, i); if (e && f !== answer) esFor[e] = f; });
     CONJ.tenses.filter(t => t !== g.tense).forEach(t => {
-      const f = formIn(t, v[0], p), e = f && verbEn(v, t, p);
+      const f = formAny(t, v[0], p), e = f && verbEn(v, t, p);
       if (e && f !== answer && !esFor[e]) esFor[e] = f;
     });
     // Other people first, then the same person in another tense.
@@ -1224,15 +1235,30 @@
     const times = shuffle(Object.keys(esFor).filter(e => !forms.includes(esFor[e])));
     const wrong = people.slice(0, 3).concat(times.slice(0, 1), people.slice(3), times.slice(1));
     const how = howTo(g, v, p, CONJ.persons[p].show[0]);
+    // 🎯 same person: we speak / we spoke / we're going to speak…
+    const sameEn = [...new Set(CONJ.tenses.filter(t => t !== g.tense).map(t => {
+      const f = formAny(t, v[0], p), e = f && verbEn(v, t, p);
+      return e && esFor[e] === f ? e : null;
+    }).filter(Boolean))];
     return {
       kicker: `${verbKicker(g)} · what does it mean?`, wide: true, prompt: answer, promptLang: 'es',
       hint: 'Who does it, and when?', answer: answerEn,
       options: someOptions(answerEn, wrong),
+      same: sameSet(answerEn, sameEn, 'Who does it, and when?'),
       why: chosen => `"${chosen}" would be <b>${esFor[chosen]}</b>. <b>${answer}</b> is the <b>${CONJ.persons[p].key}</b> form: "${answerEn}". ${how}`,
       explain: `<b>${answer}</b> = "${answerEn}". ${how}`,
       table: conjTable(g, v, p),
       say: answer,
     };
+  }
+
+  // 🎯 Same person, other times: hablamos / hablamos (ayer) / hablábamos / vamos a hablar / hablaremos.
+  function sameForms(g, v, p, answer) {
+    return [...new Set(CONJ.tenses.filter(t => t !== g.tense).map(t => formAny(t, v[0], p)).filter(f => f && f !== answer))];
+  }
+  // The choices for 🎯 mode, when there are enough of them.
+  function sameSet(answer, wrong, hint) {
+    return wrong.length >= 2 ? { options: shuffle([answer].concat(wrong)), hint } : null;
   }
 
   // "we spoke" → hablamos / hablaron / hablé / hablamos-now… Not for "to be": I am could be soy or estoy.
@@ -1250,10 +1276,11 @@
       kicker: `${verbKicker(g)} · say it in Spanish`, wide: true, prompt: `"${cap(en)}"`, promptLang: 'en',
       hint: verbHint(g, v), answer,
       options: someOptions(answer, wrong),
+      same: sameSet(answer, sameForms(g, v, p, answer), verbHint(g, v)),
       why(chosen) {
         const i = forms.indexOf(chosen);
         if (i >= 0) return `<b>${chosen}</b> is the <b>${CONJ.persons[i].key}</b> form. "${cap(en)}" needs the <b>${CONJ.persons[p].key}</b> form: <b>${answer}</b>. ${how}`;
-        const t = CONJ.tenses.find(x => formIn(x, v[0], p) === chosen);
+        const t = CONJ.tenses.find(x => formAny(x, v[0], p) === chosen);
         return t ? `<b>${chosen}</b> is the ${t.name || 'present tense'}: "${verbEn(v, t, p, who)}". "${cap(en)}" is <b>${answer}</b>. ${how}`
           : `"${cap(en)}" is <b>${answer}</b>. ${how}`;
       },
@@ -1278,9 +1305,15 @@
       hint: verbHint(g, v),
       answer,
       options: someOptions(answer, wrong),
+      // with every choice the same person, the hint names the time so only one fits
+      same: sameSet(answer, sameForms(g, v, p, answer), `<b>${v[0]}</b> · ${v[1]} · <span class="tense-tag">${g.tense.title}</span>`),
       why(chosen) {
         if (chosen === trap && !forms.includes(chosen)) {
           return `<b>${chosen}</b> is the present tense (now). <b>${cue}</b> is your clue: it needs the ${g.tense.name}: <b>${answer}</b>. ${how}`;
+        }
+        if (!forms.includes(chosen)) {
+          const t = CONJ.tenses.find(x => formAny(x, v[0], p) === chosen);
+          return `<b>${chosen}</b> is the ${t ? t.name || 'present tense' : 'wrong form'}. This one needs the ${g.tense.name || 'present tense'}: <b>${answer}</b>. ${how}`;
         }
         const owner = CONJ.persons[forms.indexOf(chosen)].key;
         return `<b>${chosen}</b> is the <b>${owner}</b> form. For <b>${who}</b> it's <b>${answer}</b>. ${how}`;
@@ -2041,6 +2074,12 @@
             ? '📌 My words = words you tapped to look up. Get one right 3 times in a row and it comes off the list.'
             : `📌 Tap any word you don't know, in a lesson or here, and it gets saved. At 4 words you get a <b>My words</b> drill.${nMine ? ` (${nMine} so far)` : ''}`}</p>` : ''}`).join('')}
         <p class="center small">Stuck? Tap 📖 at the top for the rules.</p>
+        <p class="kicker center chip-head">Make it harder</p>
+        <div class="chips">${HARD.map(([k, icon, label]) => `<button class="chip hard-set${gymHard()[k] ? ' on' : ''}" data-h="${k}">${icon} ${label}</button>`).join('')}</div>
+        <p class="center small">🙈 <b>Hide</b>: the choices stay covered until you tap to see them, so you answer in your head first.</p>
+        <p class="center small">⌨️ <b>Type</b>: you type the Spanish yourself (💡 helps if you're stuck).</p>
+        <p class="center small">🎯 <b>Same person</b>: on verbs, every choice is the same person at another time, like we help, we helped, we're going to help.</p>
+        <p class="center small">Turn any of them on or off here, or at the top of any question.</p>
         <p class="kicker center chip-head">Races</p>
         <div class="race-row">${RACES.map(r => {
           const best = (loadSave().races || {})[r.id];
@@ -2052,7 +2091,11 @@
     const dailyGym = app.querySelector('.daily-btn');
     if (dailyGym) dailyGym.addEventListener('click', showDaily);
     app.querySelectorAll('.race-btn').forEach(b => b.addEventListener('click', () => startRace(RACES.find(r => r.id === b.dataset.r))));
-    const chips = [...app.querySelectorAll('.chip')];
+    app.querySelectorAll('.hard-set').forEach(c => c.addEventListener('click', () => {
+      setGymHard(c.dataset.h, !c.classList.contains('on'));
+      c.classList.toggle('on');
+    }));
+    const chips = [...app.querySelectorAll('.chip:not(.hard-set)')];
     const start = app.querySelector('.foot .btn');
     const picked = () => chips.filter(c => c.classList.contains('on')).map(c => c.dataset.d);
     start.disabled = !picked().length;
@@ -2143,34 +2186,126 @@
   }
   function gymQuit() { if (gym && gym.asked) showGymSummary(); else showHome(); }
 
-  function gymQuestion() {
-    const { q, redo } = nextGymQ();
+  // Make it harder: the gym's switches, saved, and on any time (at the start or mid-round).
+  // 🙈 the choices stay hidden until he asks, ⌨️ he types the Spanish, 🎯 every choice is the
+  // same person at another time (we help / we helped / we're going to help).
+  const HARD = [
+    ['hide', '🙈', 'Hide', 'Hide the choices until you tap to see them'],
+    ['type', '⌨️', 'Type', 'Type the answer when it\'s in Spanish'],
+    ['same', '🎯', 'Same person', 'Verbs: every choice is the same person at another time'],
+  ];
+  function gymHard() { return Object.assign({ hide: false, type: false, same: false }, loadSave().gymHard); }
+  function setGymHard(k, on) { const s = loadSave(); s.gymHard = Object.assign(gymHard(), { [k]: on }); writeSave(s); }
+  // Only Spanish answers get typed (English has too many right ways to say it); numbers and times stay as choices.
+  function canType(q) {
+    return !/\d/.test(q.answer) && (q.promptLang === 'en' || (!q.listen && (q.prompt || '').includes('___')));
+  }
+  // For typed answers: case, spaces and punctuation don't matter; loose lets accents (and ñ) go too.
+  function typedForm(s, loose) {
+    let t = String(s).replace(/<[^>]*>/g, '').toLowerCase().replace(/[¿?¡!.,;:"“”]/g, '').replace(/\s+/g, ' ').trim();
+    if (loose) t = t.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    return t;
+  }
+
+  function gymQuestion(cur) {
+    const { q, redo } = cur || nextGymQ();
     if (window.__vamos) window.__vamos.q = q; // test hook (only with ?test)
+    const hard = gymHard();
+    const same = hard.same && q.same;
+    const options = same ? q.same.options : q.options;
+    const typing = hard.type && canType(q);
+    const hidden = typing || hard.hide;
     app.innerHTML = `${gymTop('Practice gym')}
       ${gymStats()}
+      <div class="hard-row">${HARD.map(([k, icon, label, tip]) =>
+        `<button class="hard-chip${hard[k] ? ' on' : ''}" data-h="${k}" aria-pressed="${hard[k]}" title="${attr(tip)}">${icon} ${label}</button>`).join('')}</div>
       <div class="stage">
         <p class="kicker">${redo ? '🔁 Missed before · ' : ''}${q.kicker}</p>
         ${q.listen
           ? `<div class="listen"><button class="spk big" data-say="${attr(q.listen)}" aria-label="Play">🔊</button>${spk(q.listen, true)}</div>`
           : `<h2 class="prompt">${blank(q.prompt)}</h2>`}
-        <p class="hint">${q.hint}</p>
-        <div class="options${q.wide ? '' : ' grid2'}">${q.options.map((o, k) => `<button class="opt" data-k="${k}">${o}</button>`).join('')}</div>
+        <p class="hint">${same ? q.same.hint : q.hint}</p>
+        ${typing ? `<div class="type-box">
+            <input class="type-in" type="text" lang="es" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done" placeholder="Type it in Spanish" aria-label="Your answer">
+            <button class="btn type-go">Check</button></div>
+          <div class="accents">${['á', 'é', 'í', 'ó', 'ú', 'ñ', 'ü'].map(c => `<button class="acc" data-c="${c}">${c}</button>`).join('')}</div>
+          <p class="small center type-help"></p>
+          <div class="center"><button class="link-btn hint-btn">💡 Hint</button></div>` : ''}
+        <div class="options${q.wide ? '' : ' grid2'}"${hidden ? ' hidden' : ''}>${options.map((o, k) => `<button class="opt" data-k="${k}">${o}</button>`).join('')}</div>
+        ${hidden && !typing ? '<button class="btn ghost show-opts">👀 Show the choices</button>' : ''}
       </div>
       <div class="foot"></div>`;
     wireTop(gymQuit);
     if (q.listen) setTimeout(() => say(q.listen), 250);
     const stage = app.querySelector('.stage'), foot = app.querySelector('.foot');
     const hw = watchHints(stage, [['.prompt', q.promptLang || 'es'], ['.hint', 'en']]);
-    stage.querySelectorAll('.opt').forEach(b => b.addEventListener('click', () => {
-      const chosen = q.options[+b.dataset.k];
-      const ok = chosen === q.answer;
+    const optBox = stage.querySelector('.options');
+    const showOpts = () => { optBox.hidden = false; const b = stage.querySelector('.show-opts'); if (b) b.remove(); };
+    let answered = false;
+    // a switch flipped before answering redoes this question that way; after, it's for the next one
+    app.querySelectorAll('.hard-chip').forEach(c => c.addEventListener('click', () => {
+      const k = c.dataset.h, on = !gymHard()[k];
+      setGymHard(k, on);
+      if (!answered) return gymQuestion({ q, redo });
+      c.classList.toggle('on', on);
+      c.setAttribute('aria-pressed', on);
+    }));
+    const showBtn = stage.querySelector('.show-opts');
+    if (showBtn) showBtn.addEventListener('click', showOpts);
+    const input = stage.querySelector('.type-in');
+    if (input) {
+      const check = () => { if (input.value.trim()) answer(input.value, true); };
+      stage.querySelector('.type-go').addEventListener('click', check);
+      input.addEventListener('keydown', e => { if (e.key === 'Enter') check(); });
+      stage.querySelectorAll('.acc').forEach(b => {
+        b.addEventListener('mousedown', e => e.preventDefault()); // keeps the keyboard up
+        b.addEventListener('click', () => {
+          const a = input.selectionStart == null ? input.value.length : input.selectionStart, z = input.selectionEnd == null ? a : input.selectionEnd;
+          input.value = input.value.slice(0, a) + b.dataset.c + input.value.slice(z);
+          input.focus();
+          input.setSelectionRange(a + 1, a + 1);
+        });
+      });
+      // 💡 first the first letter, then the choices to tap
+      const hintBtn = stage.querySelector('.hint-btn'), help = stage.querySelector('.type-help');
+      let hints = 0;
+      hintBtn.addEventListener('click', () => {
+        hints++;
+        if (hints === 1) {
+          help.innerHTML = `It starts with <b>${attr(typedForm(q.answer).charAt(0))}</b>…`;
+          hintBtn.textContent = '💡 Show the choices';
+        } else { showOpts(); hintBtn.remove(); }
+        input.focus();
+      });
+      setTimeout(() => input.focus(), 50);
+    }
+    stage.querySelectorAll('.opt').forEach(b => b.addEventListener('click', () => answer(options[+b.dataset.k], false)));
+
+    function answer(chosen, typed) {
+      if (answered) return;
+      answered = true;
+      const ok = typed ? typedForm(chosen, true) === typedForm(q.answer, true) : chosen === q.answer;
+      const accent = typed && ok && typedForm(chosen) !== typedForm(q.answer);
       const note = hintDone(ok);
       stage.querySelectorAll('.opt').forEach(x => {
         x.disabled = true;
-        if (q.options[+x.dataset.k] === q.answer) x.classList.add('right');
-        else if (x !== b) x.classList.add('dim');
+        const o = options[+x.dataset.k];
+        if (o === q.answer) x.classList.add('right');
+        else if (!typed && o === chosen) x.classList.add('wrong');
+        else x.classList.add('dim');
       });
-      if (!ok) b.classList.add('wrong');
+      if (input) {
+        input.disabled = true;
+        input.classList.add(ok ? 'right' : 'wrong');
+        stage.querySelectorAll('.type-go, .acc, .hint-btn').forEach(x => { x.disabled = true; });
+      }
+      // A typed miss that matches a choice gets that choice's explanation; anything else, the answer.
+      let whyText;
+      if (!ok) {
+        const match = typed ? options.concat(q.options).find(o => typedForm(o, true) === typedForm(chosen, true)) : chosen;
+        try { whyText = match && q.why ? q.why(match) : ''; } catch (e) { whyText = ''; }
+        if (!whyText) whyText = `You wrote <b>${attr(chosen)}</b>. It's <b>${q.answer}</b>. ${q.explain || ''}`;
+      }
       if (!q.listen) stage.querySelector('.prompt').innerHTML = blank(q.prompt, q.answer);
       gym.asked++;
       const counts = ok && !hw.used;
@@ -2199,13 +2334,14 @@
       }
       ok ? sfx.good() : sfx.bad();
       foot.innerHTML = `<div class="sheet ${ok ? 'good' : 'bad'}">
-        <h3>${ok ? pick(PRAISE) : 'Not quite'}</h3><p>${ok ? q.explain : q.why(chosen)}</p>
+        <h3>${ok ? pick(PRAISE) : 'Not quite'}</h3><p>${ok ? q.explain : whyText}</p>
+        ${accent ? `<p class="review-note">✍️ Watch the accent: <b>${q.answer}</b></p>` : ''}
         ${q.table}${note.replace('comes back for practice', "doesn't count toward your score")}${bonus}
         <div class="sheet-row"><button class="btn">Next</button></div></div>`;
-      foot.querySelector('.btn').addEventListener('click', gymQuestion);
+      foot.querySelector('.btn').addEventListener('click', () => gymQuestion());
       setTimeout(() => say(q.say), ok ? 300 : 500);
       if (hundred) setTimeout(() => celebrate(gym.streak, save.gym100), 700);
-    }));
+    }
   }
 
   // 100 in a row (and every 100 after): a big moment, and a badge on the home screen.

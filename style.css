@@ -638,3 +638,19 @@ p.version-tag { margin: -4px 0 10px; }
 .dw-chip.miss { border-color: var(--bad); }
 .dw-sheet-card { max-height: 46vh; overflow-y: auto; text-align: left; margin-top: 6px; }
 .dw-sheet-card .dw-word h2 { font-size: 1.5rem; }
+
+/* Gym: make it harder */
+.options[hidden] { display: none; }
+.hard-row { display: flex; gap: 6px; justify-content: center; flex-wrap: wrap; margin: 0 0 6px; }
+.hard-chip { border: 2px solid var(--line); border-radius: 99px; padding: 4px 10px; font-size: .8rem; font-weight: 800; color: var(--muted); }
+.hard-chip.on { border-color: var(--teal); background: var(--teal); color: #fff; }
+.show-opts { display: block; width: 100%; margin-top: 14px; }
+.type-box { display: flex; gap: 8px; margin-top: 14px; }
+.type-in { flex: 1; min-width: 0; font: inherit; font-size: 1.15rem; padding: 12px 14px; border: 2px solid var(--line); border-radius: 14px; background: var(--card, #fff); color: inherit; }
+.type-in:focus { outline: none; border-color: var(--teal); }
+.type-in.right { border-color: var(--good, #2e9e5b); }
+.type-in.wrong { border-color: var(--bad, #d9534f); }
+.type-box .btn { width: auto; padding-left: 18px; padding-right: 18px; }
+.accents { display: flex; gap: 6px; justify-content: center; margin-top: 8px; }
+.acc { min-width: 38px; padding: 8px 0; border: 2px solid var(--line); border-radius: 10px; font-weight: 800; font-size: 1.05rem; }
+.type-help:empty { display: none; }
